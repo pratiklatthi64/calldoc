@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     supabase_secret_key: str | None = None
     database_url: str | None = None
 
+    # Email notifications (NOTIFY-01 — server-side only)
+    resend_api_key: str | None = None
+    resend_from_email: str = "CallDoc Clinic <onboarding@resend.dev>"
+
     model_config = SettingsConfigDict(
         env_file=str(_REPO_ROOT_ENV),
         env_file_encoding="utf-8",
