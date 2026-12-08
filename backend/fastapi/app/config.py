@@ -1,0 +1,35 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Resolve repository root .env without requiring hard-coded paths
+_REPO_ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the CallDoc FastAPI backend."""
+
+    app_name: str = "CallDoc API"
+    environment: str = "development"
+    log_level: str = "INFO"
+
+    # Optional at skeleton stage (API-01); required in API-03+ when connecting Supabase
+    supabase_url: str | None = None
+    supabase_publishable_key: str | None = None
+    supabase_secret_key: str | None = None
+    database_url: str | None = None
+
+    model_config = SettingsConfigDict(
+        env_file=str(_REPO_ROOT_ENV),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return a cached Settings instance."""
+    return Settings()
