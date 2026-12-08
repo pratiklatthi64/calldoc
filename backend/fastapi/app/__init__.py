@@ -1,0 +1,1 @@
+"""CallDoc FastAPI application package."""
