@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.rag.retriever import ClinicKnowledgeRetriever
+
 
 class AvailabilityInput(BaseModel):
     date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
@@ -35,8 +37,13 @@ class ClinicInfoInput(BaseModel):
 class MockClinicBackend:
     """In-memory mock backend simulating FastAPI + C++ + Supabase responses."""
 
-    def __init__(self, force_conflict: bool = False) -> None:
+    def __init__(
+        self,
+        force_conflict: bool = False,
+        retriever: ClinicKnowledgeRetriever | None = None,
+    ) -> None:
         self.force_conflict = force_conflict
+        self.retriever = retriever or ClinicKnowledgeRetriever()
         self.bookings: list[dict[str, Any]] = []
         self.tool_calls: list[str] = []
         self._slots_by_date: dict[str, list[str]] = {
@@ -89,17 +96,19 @@ class MockClinicBackend:
             "new_slot_time": data.new_slot_time,
         }
 
-    def search_clinic_info(self, data: ClinicInfoInput) -> dict[str, Any]:
+    def search_clinic_info(
+        self,
+        data: ClinicInfoInput,
+        clinic_id: str = "clinic-demo-1",
+        patient_id: str | None = None,
+    ) -> dict[str, Any]:
         self.tool_calls.append("search_clinic_info")
-        q = data.query.lower()
-        if "hour" in q or "time" in q or "open" in q:
-            return {
-                "ok": True,
-                "answer": "The clinic is open Monday to Saturday from 9:00 AM to 6:00 PM.",
-            }
-        if "address" in q or "where" in q or "location" in q:
-            return {
-                "ok": True,
-                "answer": "The clinic is located at Demo Health Centre, Main Road.",
-            }
-        return {"ok": False, "answer": ""}
+        res = self.retriever.search(
+            query=data.query, clinic_id=clinic_id, patient_id=patient_id
+        )
+        return {
+            "ok": res.grounded,
+            "answer": res.answer,
+            "sources": res.sources,
+            "message": res.answer if not res.grounded else None,
+        }
