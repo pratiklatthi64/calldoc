@@ -5,6 +5,8 @@ from fastapi import Depends, FastAPI
 from app.config import Settings, get_settings
 from app.errors import register_exception_handlers
 from app.logging_config import configure_logging
+from app.routers.appointments import router as appointments_router
+from app.routers.availability import router as availability_router
 
 
 def create_app() -> FastAPI:
@@ -17,6 +19,8 @@ def create_app() -> FastAPI:
         version="0.1.0",
     )
     register_exception_handlers(application)
+    application.include_router(availability_router)
+    application.include_router(appointments_router)
 
     @application.get("/health", tags=["system"])
     def health_check(cfg: Settings = Depends(get_settings)) -> dict[str, str]:
