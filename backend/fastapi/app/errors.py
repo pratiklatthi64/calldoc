@@ -20,6 +20,23 @@ _STATUS_CODE_MAP: dict[int, str] = {
 }
 
 
+class ApiDomainError(Exception):
+    """Domain error carrying an HTTP status and API_CONTRACTS.md error code."""
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.details = details
+
+
 def error_payload(code: str, message: str, details: Any = None) -> dict[str, Any]:
     """Build the standard error envelope."""
     body: dict[str, Any] = {"code": code, "message": message}
@@ -30,6 +47,19 @@ def error_payload(code: str, message: str, details: Any = None) -> dict[str, Any
 
 def register_exception_handlers(app: FastAPI) -> None:
     """Register global exception handlers on the FastAPI app."""
+
+    @app.exception_handler(ApiDomainError)
+    async def domain_error_handler(
+        _: Request, exc: ApiDomainError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=error_payload(
+                code=exc.code,
+                message=exc.message,
+                details=exc.details,
+            ),
+        )
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(
