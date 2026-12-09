@@ -3,7 +3,7 @@
 import base64
 import io
 import os
-from typing import Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel
 
@@ -109,7 +109,17 @@ class SarvamVoiceAdapter:
         "hi-IN": "aparna_hi_customer",
     }
 
-    def __init__(self, api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        *,
+        default_sample_rate: int = 8000,
+        client: Any | None = None,
+    ) -> None:
+        self._default_sample_rate = default_sample_rate
+        if client is not None:
+            self._client = client
+            return
         resolved_key = api_key or os.getenv("SARVAM_API_KEY")
         if not resolved_key or "<your-" in resolved_key:
             raise VoiceConfigError(
@@ -148,15 +158,20 @@ class SarvamVoiceAdapter:
         text: str,
         language_code: str = "en-IN",
         speaker: str | None = None,
+        sample_rate: int | None = None,
     ) -> VoiceSynthesis:
         chosen_speaker = speaker or self._DEFAULT_SPEAKERS.get(
             language_code, "simran_en_customer"
+        )
+        chosen_rate = (
+            sample_rate if sample_rate is not None else self._default_sample_rate
         )
         response = self._client.text_to_speech.convert(
             text=text,
             language_code=language_code,
             model="bulbul:v4-flash",
             speaker=chosen_speaker,
+            speech_sample_rate=chosen_rate,
             enable_preprocessing=True,
         )
         audios = getattr(response, "audios", None) or []

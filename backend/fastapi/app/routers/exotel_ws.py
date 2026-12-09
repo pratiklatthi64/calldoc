@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -12,15 +13,13 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from app.services.exotel_voice import (
     ExotelVoiceHandler,
     FallbackExotelVoiceHandler,
+    UtteranceEndpointDetector,
     chunk_pcm_for_exotel,
 )
 
 logger = logging.getLogger("calldoc.exotel.ws")
 
 router = APIRouter(tags=["voice"])
-
-# ~1.5s of 8kHz 16-bit mono PCM (16000 bytes/sec * 1.5s) triggers turn processing
-_DEFAULT_FLUSH_BYTES = 24000
 
 _VOICE_HANDLER: ExotelVoiceHandler = FallbackExotelVoiceHandler()
 
@@ -48,6 +47,22 @@ async def _send_pcm_frames(
         await websocket.send_text(json.dumps(msg))
 
 
+async def _process_utterance(
+    websocket: WebSocket,
+    handler: ExotelVoiceHandler,
+    session_id: str,
+    utterance: bytes | None,
+    stream_sid: str | None,
+) -> None:
+    if not utterance:
+        return
+    reply_pcm = await asyncio.to_thread(
+        handler.handle_utterance_pcm, session_id, utterance
+    )
+    if reply_pcm:
+        await _send_pcm_frames(websocket, reply_pcm, stream_sid)
+
+
 @router.websocket("/ws/exotel")
 async def exotel_voicebot_ws(websocket: WebSocket) -> None:
     """Handle bidirectional Exotel Voicebot Applet PCM streams."""
@@ -55,7 +70,7 @@ async def exotel_voicebot_ws(websocket: WebSocket) -> None:
     handler = get_exotel_voice_handler()
     stream_sid: str | None = None
     session_id = "exotel-unknown"
-    audio_buffer = bytearray()
+    detector = UtteranceEndpointDetector()
 
     try:
         while True:
@@ -72,7 +87,7 @@ async def exotel_voicebot_ws(websocket: WebSocket) -> None:
                 session_id = str(
                     start_meta.get("call_sid") or stream_sid or "exotel-session"
                 )
-                greeting_pcm = handler.get_greeting_pcm()
+                greeting_pcm = await asyncio.to_thread(handler.get_greeting_pcm)
                 if greeting_pcm:
                     await _send_pcm_frames(websocket, greeting_pcm, stream_sid)
                 continue
@@ -80,34 +95,22 @@ async def exotel_voicebot_ws(websocket: WebSocket) -> None:
             if event == "media":
                 payload_b64 = (data.get("media") or {}).get("payload", "")
                 if payload_b64:
-                    audio_buffer.extend(base64.b64decode(payload_b64))
-                if len(audio_buffer) >= _DEFAULT_FLUSH_BYTES:
-                    reply_pcm = handler.handle_utterance_pcm(
-                        session_id, bytes(audio_buffer)
+                    utterance = detector.feed(base64.b64decode(payload_b64))
+                    await _process_utterance(
+                        websocket, handler, session_id, utterance, stream_sid
                     )
-                    audio_buffer.clear()
-                    if reply_pcm:
-                        await _send_pcm_frames(websocket, reply_pcm, stream_sid)
                 continue
 
             if event == "mark":
-                if audio_buffer:
-                    reply_pcm = handler.handle_utterance_pcm(
-                        session_id, bytes(audio_buffer)
-                    )
-                    audio_buffer.clear()
-                    if reply_pcm:
-                        await _send_pcm_frames(websocket, reply_pcm, stream_sid)
+                await _process_utterance(
+                    websocket, handler, session_id, detector.flush_on_mark(), stream_sid
+                )
                 continue
 
             if event == "stop":
-                if audio_buffer:
-                    reply_pcm = handler.handle_utterance_pcm(
-                        session_id, bytes(audio_buffer)
-                    )
-                    audio_buffer.clear()
-                    if reply_pcm:
-                        await _send_pcm_frames(websocket, reply_pcm, stream_sid)
+                await _process_utterance(
+                    websocket, handler, session_id, detector.flush_pending(), stream_sid
+                )
                 break
     except WebSocketDisconnect:
         logger.info("Exotel WebSocket disconnected for session=%s", session_id)

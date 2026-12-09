@@ -70,3 +70,26 @@ def test_sarvam_adapter_requires_api_key_without_leaking_secrets(
     with pytest.raises(VoiceConfigError) as exc_info:
         SarvamVoiceAdapter()
     assert "SARVAM_API_KEY" in str(exc_info.value)
+
+
+def test_sarvam_adapter_synthesize_requests_8khz_telephony_audio() -> None:
+    import base64
+    from types import SimpleNamespace
+
+    captured_kwargs: list[dict] = []
+
+    class _FakeTTS:
+        def convert(self, **kwargs):
+            captured_kwargs.append(kwargs)
+            return SimpleNamespace(
+                audios=[base64.b64encode(b"RIFF\x00\x00\x00\x00WAVE").decode("ascii")]
+            )
+
+    fake_client = SimpleNamespace(text_to_speech=_FakeTTS())
+    adapter = SarvamVoiceAdapter(api_key="test-key", client=fake_client)
+    res = adapter.synthesize("Hello caller", language_code="en-IN")
+
+    assert res.audio_bytes.startswith(b"RIFF")
+    assert captured_kwargs[0]["model"] == "bulbul:v4-flash"
+    assert captured_kwargs[0]["speech_sample_rate"] == 8000
+    assert captured_kwargs[0]["language_code"] == "en-IN"

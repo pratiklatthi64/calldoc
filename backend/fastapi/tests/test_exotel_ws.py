@@ -14,6 +14,8 @@ from app.routers.exotel_ws import (
 from app.services.exotel_voice import (
     EXOTEL_ALIGNMENT_BYTES,
     FallbackExotelVoiceHandler,
+    HttpExotelVoiceHandler,
+    UtteranceEndpointDetector,
     chunk_pcm_for_exotel,
     pcm16_to_wav_bytes,
 )
@@ -89,4 +91,123 @@ def test_exotel_websocket_connected_start_media_mark_stop() -> None:
 
         assert fake_handler.received_sessions == [("call-123", 1600)]
     finally:
+        set_exotel_voice_handler(prev if prev else FallbackExotelVoiceHandler())
+
+
+def test_utterance_endpoint_detector_ignores_silence_and_flushes_on_pause() -> None:
+    detector = UtteranceEndpointDetector()
+    silent_chunk = b"\x00" * 3200
+    speech_chunk = b"\x05\x05" * 1600  # 3200 bytes of int16=1285 (> threshold)
+
+    # Leading silence alone must never trigger an utterance flush
+    for _ in range(10):
+        assert detector.feed(silent_chunk) is None
+
+    # Active speech accumulates across multiple seconds without chopping mid-sentence
+    for _ in range(8):
+        assert detector.feed(speech_chunk) is None
+
+    # Trailing silence (4 * 3200 = 12800 bytes >= 700ms @ 8kHz) triggers flush
+    flushed = None
+    for _ in range(4):
+        res = detector.feed(silent_chunk)
+        if res is not None:
+            flushed = res
+            break
+
+    assert flushed is not None
+    assert len(flushed) >= len(speech_chunk) * 8
+
+
+def test_exotel_websocket_ignores_pure_silence_and_auto_flushes_on_pause() -> None:
+    fake_handler = _FakeExotelVoiceHandler()
+    prev = get_exotel_voice_handler()
+    set_exotel_voice_handler(fake_handler)
+    try:
+        client = TestClient(app)
+        silent_b64 = base64.b64encode(b"\x00" * 3200).decode("ascii")
+        speech_b64 = base64.b64encode(b"\x05\x05" * 1600).decode("ascii")
+
+        with client.websocket_connect("/ws/exotel") as ws:
+            ws.send_text(json.dumps({"event": "connected"}))
+            ws.send_text(
+                json.dumps(
+                    {
+                        "event": "start",
+                        "stream_sid": "stream-2",
+                        "start": {"call_sid": "call-vad-1"},
+                    }
+                )
+            )
+            ws.receive_text()  # greeting
+
+            # Send 10 frames (2s) of pure silence -> handler must NOT be triggered
+            for _ in range(10):
+                ws.send_text(
+                    json.dumps({"event": "media", "media": {"payload": silent_b64}})
+                )
+            assert fake_handler.received_sessions == []
+
+            # Send 2 frames of speech followed by 4 frames of silence -> auto-flushes
+            for _ in range(2):
+                ws.send_text(
+                    json.dumps({"event": "media", "media": {"payload": speech_b64}})
+                )
+            for _ in range(4):
+                ws.send_text(
+                    json.dumps({"event": "media", "media": {"payload": silent_b64}})
+                )
+
+            p1 = json.loads(ws.receive_text())
+            p2 = json.loads(ws.receive_text())
+            assert p1["event"] == "media"
+            assert p2["event"] == "media"
+
+            ws.send_text(json.dumps({"event": "stop"}))
+
+        assert len(fake_handler.received_sessions) == 1
+        assert fake_handler.received_sessions[0][0] == "call-vad-1"
+    finally:
+        set_exotel_voice_handler(prev if prev else FallbackExotelVoiceHandler())
+
+
+def test_http_exotel_voice_handler_and_create_app_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from app.config import get_settings
+    from app.main import create_app
+
+    def _mock_transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/voice/greeting":
+            return httpx.Response(
+                200,
+                json={"pcm_b64": base64.b64encode(b"\x07" * 640).decode("ascii")},
+            )
+        if request.url.path == "/voice/turn":
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["session_id"] == "call-http-1"
+            assert base64.b64decode(body["pcm_b64"]) == b"\x09" * 1600
+            return httpx.Response(
+                200,
+                json={"pcm_b64": base64.b64encode(b"\x08" * 320).decode("ascii")},
+            )
+        return httpx.Response(404)
+
+    mock_client = httpx.Client(transport=httpx.MockTransport(_mock_transport))
+    http_handler = HttpExotelVoiceHandler("http://bridge.local", client=mock_client)
+    assert http_handler.get_greeting_pcm() == b"\x07" * 640
+    assert http_handler.handle_utterance_pcm("call-http-1", b"\x09" * 1600) == b"\x08" * 320
+
+    prev = get_exotel_voice_handler()
+    monkeypatch.setenv("VOICE_BRIDGE_URL", "http://127.0.0.1:8001")
+    get_settings.cache_clear()
+    try:
+        create_app()
+        configured = get_exotel_voice_handler()
+        assert isinstance(configured, HttpExotelVoiceHandler)
+        assert configured.bridge_url == "http://127.0.0.1:8001"
+    finally:
+        monkeypatch.delenv("VOICE_BRIDGE_URL", raising=False)
+        get_settings.cache_clear()
         set_exotel_voice_handler(prev if prev else FallbackExotelVoiceHandler())

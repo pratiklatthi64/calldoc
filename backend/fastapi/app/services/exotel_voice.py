@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import array
+import base64
 import io
 import logging
+import math
+import sys
 import wave
 from typing import Protocol
+
+import httpx
 
 logger = logging.getLogger("calldoc.exotel")
 
@@ -78,3 +84,145 @@ class FallbackExotelVoiceHandler:
             len(pcm_bytes),
         )
         return b""
+
+
+def pcm16_rms(pcm_bytes: bytes) -> int:
+    """Compute RMS amplitude for 16-bit signed little-endian mono PCM frames."""
+    even_len = len(pcm_bytes) & ~1
+    if even_len == 0:
+        return 0
+    samples = array.array("h")
+    samples.frombytes(pcm_bytes[:even_len])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    return int(math.sqrt(mean_sq))
+
+
+class UtteranceEndpointDetector:
+    """Energy-based speech/silence endpoint detector for 8 kHz 16-bit mono PCM."""
+
+    def __init__(
+        self,
+        *,
+        speech_rms_threshold: int = 350,
+        min_speech_bytes: int = 1600,      # 100 ms @ 8 kHz
+        silence_flush_bytes: int = 11200,  # 700 ms trailing pause
+        max_utterance_bytes: int = 160000, # 10 s safety cap
+        preroll_bytes: int = 3200,         # 200 ms leading context
+    ) -> None:
+        self.speech_rms_threshold = speech_rms_threshold
+        self.min_speech_bytes = min_speech_bytes
+        self.silence_flush_bytes = silence_flush_bytes
+        self.max_utterance_bytes = max_utterance_bytes
+        self.preroll_bytes = preroll_bytes
+
+        self._preroll = bytearray()
+        self._buffer = bytearray()
+        self._has_speech = False
+        self._silence_bytes = 0
+
+    def _reset(self) -> None:
+        self._preroll.clear()
+        self._buffer.clear()
+        self._has_speech = False
+        self._silence_bytes = 0
+
+    def feed(self, chunk: bytes) -> bytes | None:
+        """Ingest one inbound PCM chunk and return a complete utterance if ended."""
+        if not chunk:
+            return None
+        rms = pcm16_rms(chunk)
+
+        if not self._has_speech:
+            if rms >= self.speech_rms_threshold:
+                self._has_speech = True
+                if self._preroll:
+                    self._buffer.extend(self._preroll)
+                    self._preroll.clear()
+                self._buffer.extend(chunk)
+                self._silence_bytes = 0
+            else:
+                self._preroll.extend(chunk)
+                if len(self._preroll) > self.preroll_bytes:
+                    del self._preroll[: len(self._preroll) - self.preroll_bytes]
+            return None
+
+        self._buffer.extend(chunk)
+        if rms < self.speech_rms_threshold:
+            self._silence_bytes += len(chunk)
+        else:
+            self._silence_bytes = 0
+
+        should_flush = (
+            self._silence_bytes >= self.silence_flush_bytes
+            and len(self._buffer) >= self.min_speech_bytes
+        ) or len(self._buffer) >= self.max_utterance_bytes
+        if should_flush:
+            utterance = bytes(self._buffer)
+            self._reset()
+            return utterance
+        return None
+
+    def flush_pending(self) -> bytes | None:
+        """Flush buffered speech when Exotel sends a stop event."""
+        if not self._has_speech or len(self._buffer) < self.min_speech_bytes:
+            self._reset()
+            return None
+        utterance = bytes(self._buffer)
+        self._reset()
+        return utterance
+
+    def flush_on_mark(self) -> bytes | None:
+        """Flush any buffered audio (speech or preroll) on an explicit mark checkpoint."""
+        utterance = bytes(self._buffer) if self._buffer else bytes(self._preroll)
+        self._reset()
+        return utterance or None
+
+
+class HttpExotelVoiceHandler:
+    """ExotelVoiceHandler forwarding audio turns to the agentic-ai HTTP bridge."""
+
+    def __init__(
+        self,
+        bridge_url: str,
+        *,
+        timeout_sec: float = 20.0,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self.bridge_url = bridge_url.rstrip("/")
+        self._client = client or httpx.Client(trust_env=False, timeout=timeout_sec)
+        self._greeting_cache: bytes | None = None
+
+    def get_greeting_pcm(self) -> bytes:
+        if self._greeting_cache is not None:
+            return self._greeting_cache
+        try:
+            resp = self._client.get(f"{self.bridge_url}/voice/greeting")
+            resp.raise_for_status()
+            pcm = base64.b64decode(resp.json().get("pcm_b64", ""))
+            if pcm:
+                self._greeting_cache = pcm
+            return pcm
+        except Exception as exc:
+            logger.warning("Failed to fetch Exotel greeting from bridge: %s", exc)
+            return b""
+
+    def handle_utterance_pcm(self, session_id: str, pcm_bytes: bytes) -> bytes:
+        if not pcm_bytes:
+            return b""
+        try:
+            resp = self._client.post(
+                f"{self.bridge_url}/voice/turn",
+                json={
+                    "session_id": session_id,
+                    "pcm_b64": base64.b64encode(pcm_bytes).decode("ascii"),
+                },
+            )
+            resp.raise_for_status()
+            return base64.b64decode(resp.json().get("pcm_b64", ""))
+        except Exception as exc:
+            logger.warning(
+                "Voice bridge turn failed for session=%s: %s", session_id, exc
+            )
+            return b""

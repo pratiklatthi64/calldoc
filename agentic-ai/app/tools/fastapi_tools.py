@@ -62,6 +62,7 @@ class FastApiClinicBackend:
             base_url=self.base_url,
             timeout=timeout_sec,
             transport=transport,
+            trust_env=False,
         )
 
     def _auth_headers(self, idempotency_key: str | None = None) -> dict[str, str]:

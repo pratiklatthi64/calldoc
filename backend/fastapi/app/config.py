@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     resend_api_key: str | None = None
     resend_from_email: str = "CallDoc Clinic <onboarding@resend.dev>"
 
+    # Exotel -> agentic-ai voice bridge (VOICE-03 live wiring)
+    voice_bridge_url: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=str(_REPO_ROOT_ENV),
         env_file_encoding="utf-8",
