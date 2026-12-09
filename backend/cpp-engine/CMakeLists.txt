@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(calldoc_engine STATIC
     src/engine_smoke.cpp
+    src/slot_generator.cpp
 )
 
 target_include_directories(calldoc_engine
@@ -38,3 +39,20 @@ else()
 endif()
 
 add_test(NAME smoke_test COMMAND calldoc_engine_smoke_test)
+
+add_executable(calldoc_slot_generator_test
+    tests/slot_generator_test.cpp
+)
+
+target_link_libraries(calldoc_slot_generator_test
+    PRIVATE
+        calldoc_engine
+)
+
+if(MSVC)
+    target_compile_options(calldoc_slot_generator_test PRIVATE /W4)
+else()
+    target_compile_options(calldoc_slot_generator_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_test(NAME slot_generator_test COMMAND calldoc_slot_generator_test)
