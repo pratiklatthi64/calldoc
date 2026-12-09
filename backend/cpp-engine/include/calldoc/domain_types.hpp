@@ -40,4 +40,12 @@ struct ConflictCheckResult {
     std::string message;
 };
 
+struct TransitionResult {
+    bool allowed = false;
+    AppointmentStatus from_status = AppointmentStatus::Requested;
+    AppointmentStatus to_status = AppointmentStatus::Requested;
+    std::string code;
+    std::string message;
+};
+
 }  // namespace calldoc
