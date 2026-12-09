@@ -75,3 +75,4 @@ All tests were executed against `calldoc-dev` (`fgqxklrttozifodqbutu`) via `supa
 | 6 | Positive + cross-clinic read test: `authenticated` Clinic A staff | Rolled-back `DO $$` with `app_metadata.clinic_id = Clinic A` (with Clinic A & B rows present) | **PASS** (`1` row visible — Clinic A only) |
 | 7 | Negative cross-clinic write test: Clinic A inserting into Clinic B | Rolled-back `DO $$` inserting `clinic_id = Clinic B` as Clinic A staff | **PASS** (blocked with `insufficient_privilege`) |
 | 8 | Supabase security advisor lints | `supabase_mcp` `get_advisors` (`type: "security"`) | **PASS** (`0` security lints) |
+| 9 | Synthetic demo seed script ([seeds/001_demo_clinic.sql](./seeds/001_demo_clinic.sql)) | `supabase_mcp` `execute_sql` on `calldoc-dev` | **PASS** (`1` clinic, `1` doctor, `18` schedule rows, `3` patients, `2` appointments, `3` knowledge chunks) |
