@@ -21,6 +21,38 @@ class ClinicRepository:
         )
         return list(response.data or [])
 
+    def get_primary_clinic_and_doctor(self) -> dict[str, Any] | None:
+        """Return the active MVP clinic and primary doctor for frontend bootstrap."""
+        clinics = self.list_clinics(limit=1)
+        if not clinics:
+            return None
+        clinic = clinics[0]
+        doc_resp = (
+            self._client.table("doctors")
+            .select("id, clinic_id, full_name, specialty, default_slot_minutes, is_active")
+            .eq("clinic_id", clinic["id"])
+            .eq("is_active", True)
+            .limit(1)
+            .execute()
+        )
+        docs = list(doc_resp.data or [])
+        if not docs:
+            return None
+        return {"clinic": clinic, "doctor": docs[0]}
+
+    def list_patients(self, clinic_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        """Return active patients for a clinic."""
+        response = (
+            self._client.table("patients")
+            .select("id, clinic_id, full_name, phone, email, created_at")
+            .eq("clinic_id", clinic_id)
+            .is_("deleted_at", "null")
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+        return list(response.data or [])
+
     def create_clinic(
         self, name: str, phone_number: str, timezone: str = "Asia/Kolkata"
     ) -> dict[str, Any]:

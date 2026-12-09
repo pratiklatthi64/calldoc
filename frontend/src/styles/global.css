@@ -542,6 +542,46 @@ input {
   border-color: var(--color-destructive);
 }
 
+.mode-switch {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.confirmation-banner {
+  border-color: var(--color-accent);
+  background: #ecfdf5;
+}
+
+.error-inline {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.error-inline p {
+  margin: 0;
+}
+
+.confirm-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.confirm-checkbox input {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+}
+
 .capitalize {
   text-transform: capitalize;
 }

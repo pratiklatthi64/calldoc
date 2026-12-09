@@ -1,8 +1,11 @@
 """Replaceable intent & slot extraction adapter (no hard-wired LLM provider)."""
 
+import json
+import os
 import re
 from typing import Protocol
 
+import httpx
 from pydantic import BaseModel
 
 
@@ -69,3 +72,62 @@ class DeterministicFallbackExtractor:
             requested_date=requested_date,
             slot_time=slot_time,
         )
+
+
+class OpenAICompatibleLLMExtractor:
+    """Provider-neutral structured extractor for live LLM calls (Gemini/OpenAI/Sarvam/Groq).
+
+    Falls back cleanly to DeterministicFallbackExtractor if no LLM_API_KEY is set
+    or if the provider returns a timeout/error.
+    """
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+        timeout_sec: float = 6.0,
+    ) -> None:
+        self.api_key = api_key or os.getenv("LLM_API_KEY")
+        self.base_url = (
+            base_url or os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+        ).rstrip("/")
+        self.model = model or os.getenv("LLM_MODEL", "gpt-4o-mini")
+        self.timeout_sec = timeout_sec
+        self._fallback = DeterministicFallbackExtractor()
+
+    def extract(self, user_text: str, current_intent: str | None) -> ExtractedTurn:
+        if not self.api_key or "<your-" in self.api_key:
+            return self._fallback.extract(user_text, current_intent)
+
+        system_prompt = (
+            "Extract administrative clinic reception fields as JSON with keys: "
+            "intent (check_availability|book_appointment|cancel_appointment|reschedule_appointment|clinic_info|staff_handoff|null), "
+            "patient_name, patient_phone, requested_date (YYYY-MM-DD or null), slot_time (HH:MM AM/PM or null). "
+            "Return ONLY valid JSON."
+        )
+        try:
+            resp = httpx.post(
+                f"{self.base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model,
+                    "temperature": 0,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {
+                            "role": "user",
+                            "content": f"Current intent: {current_intent}\nPatient message: {user_text}",
+                        },
+                    ],
+                },
+                timeout=self.timeout_sec,
+            )
+            if resp.status_code != 200:
+                return self._fallback.extract(user_text, current_intent)
+            content = resp.json()["choices"][0]["message"]["content"]
+            parsed = json.loads(content)
+            return ExtractedTurn.model_validate(parsed)
+        except Exception:  # noqa: BLE001
+            return self._fallback.extract(user_text, current_intent)

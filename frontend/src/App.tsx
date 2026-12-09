@@ -1,5 +1,5 @@
 import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
-import { BookingPlaceholderPage } from "./pages/BookingPlaceholderPage";
+import { BookingPage } from "./pages/BookingPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HomePage } from "./pages/HomePage";
 
@@ -19,7 +19,7 @@ export function AppRoutes() {
       <main className="app-main">
         <Routes>
           <Route path="/" element={<HomePage />} />
-          <Route path="/book" element={<BookingPlaceholderPage />} />
+          <Route path="/book" element={<BookingPage />} />
           <Route path="/dashboard" element={<DashboardPage />} />
         </Routes>
       </main>

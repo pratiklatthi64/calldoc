@@ -319,9 +319,13 @@ def build_reception_graph(
 class ReceptionSessionRunner:
     """Provider-neutral turn runner for web chat and future Sarvam Voice adapter."""
 
-    def __init__(self, backend: MockClinicBackend | None = None) -> None:
+    def __init__(
+        self,
+        backend: MockClinicBackend | None = None,
+        extractor: IntentExtractor | None = None,
+    ) -> None:
         self.backend = backend or MockClinicBackend()
-        self.graph = build_reception_graph(backend=self.backend)
+        self.graph = build_reception_graph(backend=self.backend, extractor=extractor)
 
     def handle_turn(
         self,

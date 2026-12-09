@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     app_name: str = "CallDoc API"
     environment: str = "development"
     log_level: str = "INFO"
+    cors_origins: list[str] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
 
     # Optional at skeleton stage (API-01); required in API-03+ when connecting Supabase
     supabase_url: str | None = None

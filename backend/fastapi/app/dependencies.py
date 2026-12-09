@@ -9,6 +9,7 @@ from app.config import Settings, get_settings
 from app.db.client import create_server_supabase_client
 from app.db.repositories import (
     AppointmentRepository,
+    ClinicRepository,
     NotificationRepository,
     SchedulingRepository,
 )
@@ -50,6 +51,14 @@ def require_clinic_auth(
         )
     actor_type = "agent" if token.startswith("agent-") else "staff"
     return AuthContext(clinic_id=str(x_clinic_id), actor_type=actor_type)
+
+
+def get_clinic_repository(
+    settings: Settings = Depends(get_settings),
+) -> ClinicRepository:
+    """Provide a server-side ClinicRepository backed by Supabase."""
+    client = create_server_supabase_client(settings)
+    return ClinicRepository(client)
 
 
 def get_scheduling_repository(
