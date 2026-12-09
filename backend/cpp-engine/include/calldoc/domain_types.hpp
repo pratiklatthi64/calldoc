@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace calldoc {
 
@@ -31,6 +32,12 @@ struct ExistingAppointment {
     std::int64_t start_epoch_sec = 0;
     std::int64_t end_epoch_sec = 0;
     AppointmentStatus status = AppointmentStatus::Requested;
+};
+
+struct ConflictCheckResult {
+    bool has_conflict = false;
+    std::string code;
+    std::string message;
 };
 
 }  // namespace calldoc

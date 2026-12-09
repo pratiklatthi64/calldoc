@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(calldoc_engine STATIC
     src/engine_smoke.cpp
     src/slot_generator.cpp
+    src/conflict_validator.cpp
 )
 
 target_include_directories(calldoc_engine
@@ -56,3 +57,20 @@ else()
 endif()
 
 add_test(NAME slot_generator_test COMMAND calldoc_slot_generator_test)
+
+add_executable(calldoc_conflict_validator_test
+    tests/conflict_validator_test.cpp
+)
+
+target_link_libraries(calldoc_conflict_validator_test
+    PRIVATE
+        calldoc_engine
+)
+
+if(MSVC)
+    target_compile_options(calldoc_conflict_validator_test PRIVATE /W4)
+else()
+    target_compile_options(calldoc_conflict_validator_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_test(NAME conflict_validator_test COMMAND calldoc_conflict_validator_test)
