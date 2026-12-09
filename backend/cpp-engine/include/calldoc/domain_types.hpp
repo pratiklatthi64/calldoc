@@ -1,0 +1,36 @@
+#pragma once
+
+#include <cstdint>
+
+namespace calldoc {
+
+// Half-open UTC interval [start_epoch_sec, end_epoch_sec).
+struct TimeRange {
+    std::int64_t start_epoch_sec = 0;
+    std::int64_t end_epoch_sec = 0;
+
+    bool operator==(const TimeRange& other) const noexcept {
+        return start_epoch_sec == other.start_epoch_sec &&
+               end_epoch_sec == other.end_epoch_sec;
+    }
+
+    bool operator!=(const TimeRange& other) const noexcept {
+        return !(*this == other);
+    }
+};
+
+enum class AppointmentStatus {
+    Requested,
+    Confirmed,
+    Cancelled,
+    Completed,
+    NoShow
+};
+
+struct ExistingAppointment {
+    std::int64_t start_epoch_sec = 0;
+    std::int64_t end_epoch_sec = 0;
+    AppointmentStatus status = AppointmentStatus::Requested;
+};
+
+}  // namespace calldoc
