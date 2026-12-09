@@ -9,6 +9,7 @@ add_library(calldoc_engine STATIC
     src/engine_smoke.cpp
     src/slot_generator.cpp
     src/conflict_validator.cpp
+    src/lifecycle_rules.cpp
 )
 
 target_include_directories(calldoc_engine
@@ -74,3 +75,20 @@ else()
 endif()
 
 add_test(NAME conflict_validator_test COMMAND calldoc_conflict_validator_test)
+
+add_executable(calldoc_lifecycle_rules_test
+    tests/lifecycle_rules_test.cpp
+)
+
+target_link_libraries(calldoc_lifecycle_rules_test
+    PRIVATE
+        calldoc_engine
+)
+
+if(MSVC)
+    target_compile_options(calldoc_lifecycle_rules_test PRIVATE /W4)
+else()
+    target_compile_options(calldoc_lifecycle_rules_test PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_test(NAME lifecycle_rules_test COMMAND calldoc_lifecycle_rules_test)
