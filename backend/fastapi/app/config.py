@@ -5,8 +5,13 @@ from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Resolve repository root .env without requiring hard-coded paths
-_REPO_ROOT_ENV = Path(__file__).resolve().parents[3] / ".env"
+# Resolve repository root .env safely whether running from repo or /app in Docker
+_CONFIG_FILE = Path(__file__).resolve()
+_REPO_ROOT_ENV = (
+    _CONFIG_FILE.parents[3] / ".env"
+    if len(_CONFIG_FILE.parents) > 3
+    else _CONFIG_FILE.parents[-1] / ".env"
+)
 
 
 class Settings(BaseSettings):

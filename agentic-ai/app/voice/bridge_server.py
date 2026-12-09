@@ -26,7 +26,13 @@ class ExotelBridgeHandler(Protocol):
 
 def load_repo_env(env_path: Path | None = None) -> None:
     """Load key=value pairs from repo-root .env without overwriting existing vars."""
-    target = env_path or (Path(__file__).resolve().parents[3] / ".env")
+    resolved = Path(__file__).resolve()
+    default_env = (
+        resolved.parents[3] / ".env"
+        if len(resolved.parents) > 3
+        else resolved.parents[-1] / ".env"
+    )
+    target = env_path or default_env
     if not target.is_file():
         return
     for raw_line in target.read_text(encoding="utf-8").splitlines():

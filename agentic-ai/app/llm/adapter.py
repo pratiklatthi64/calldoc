@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from datetime import date
 from typing import Protocol
 
 import httpx
@@ -97,14 +98,29 @@ class OpenAICompatibleLLMExtractor:
         self.timeout_sec = timeout_sec
         self._fallback = DeterministicFallbackExtractor()
 
+    @staticmethod
+    def _parse_json_object(raw_content: str) -> dict:
+        cleaned = raw_content.strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if match:
+            cleaned = match.group(0)
+        return json.loads(cleaned)
+
     def extract(self, user_text: str, current_intent: str | None) -> ExtractedTurn:
         if not self.api_key or "<your-" in self.api_key:
             return self._fallback.extract(user_text, current_intent)
 
+        today_str = date.today().isoformat()
         system_prompt = (
+            f"Today's date is {today_str}. "
             "Extract administrative clinic reception fields as JSON with keys: "
             "intent (check_availability|book_appointment|cancel_appointment|reschedule_appointment|clinic_info|staff_handoff|null), "
-            "patient_name, patient_phone, requested_date (YYYY-MM-DD or null), slot_time (HH:MM AM/PM or null). "
+            "patient_name, patient_phone, "
+            "requested_date (YYYY-MM-DD resolved from relative words like today/tomorrow, or null), "
+            "slot_time (HH:MM AM/PM or null, e.g. '11:00 AM'). "
             "Return ONLY valid JSON."
         )
         try:
@@ -127,7 +143,7 @@ class OpenAICompatibleLLMExtractor:
             if resp.status_code != 200:
                 return self._fallback.extract(user_text, current_intent)
             content = resp.json()["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
+            parsed = self._parse_json_object(content)
             return ExtractedTurn.model_validate(parsed)
         except Exception:  # noqa: BLE001
             return self._fallback.extract(user_text, current_intent)

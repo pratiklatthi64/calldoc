@@ -112,3 +112,52 @@ def test_voice_replies_are_plain_text_without_markdown() -> None:
     )
     assert "**" not in res.reply_text
     assert "#" not in res.reply_text
+
+
+def test_openai_compatible_extractor_includes_today_and_parses_fenced_json(
+    monkeypatch,
+) -> None:
+    from datetime import date
+    from app.llm.adapter import OpenAICompatibleLLMExtractor
+
+    captured: dict = {}
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self) -> dict:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                "```json\n"
+                                '{"intent":"book_appointment","patient_name":"Asha Sharma",'
+                                '"patient_phone":"9876543210","requested_date":"2026-12-11",'
+                                '"slot_time":"11:00 AM"}\n'
+                                "```"
+                            )
+                        }
+                    }
+                ]
+            }
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["json"] = json
+        return _FakeResp()
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+    extractor = OpenAICompatibleLLMExtractor(
+        api_key="gsk_test_key",
+        base_url="https://api.groq.com/openai/v1",
+        model="openai/gpt-oss-120b",
+    )
+    out = extractor.extract("Book tomorrow at 11 AM, Asha Sharma 9876543210", None)
+
+    assert date.today().isoformat() in captured["json"]["messages"][0]["content"]
+    assert out.intent == "book_appointment"
+    assert out.requested_date == "2026-12-11"
+    assert out.slot_time == "11:00 AM"

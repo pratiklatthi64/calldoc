@@ -35,13 +35,14 @@ def _load_cpp_module() -> Any:
 
         return calldoc_cpp
     except ImportError:
-        repo_root = Path(__file__).resolve().parents[4]
-        cpp_build = repo_root / "backend" / "cpp-engine" / "build"
+        resolved_file = Path(__file__).resolve()
         candidates: list[Path] = []
         env_dir = os.environ.get("CALLDOC_CPP_MODULE_DIR")
         if env_dir:
             candidates.append(Path(env_dir))
-        candidates.extend([cpp_build / "Release", cpp_build / "Debug", cpp_build])
+        if len(resolved_file.parents) > 4:
+            cpp_build = resolved_file.parents[4] / "backend" / "cpp-engine" / "build"
+            candidates.extend([cpp_build / "Release", cpp_build / "Debug", cpp_build])
 
         for candidate in candidates:
             if candidate.is_dir() and str(candidate) not in sys.path:

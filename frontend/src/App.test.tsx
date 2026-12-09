@@ -186,4 +186,24 @@ describe("CallDoc UI-01 to UI-04 integration", () => {
     const headers = postCall?.[1]?.headers as Record<string, string>;
     expect(headers["Idempotency-Key"]).toBeTruthy();
   });
+
+  it("renders Live Voice Call route and downsamples mic PCM cleanly", async () => {
+    const { downsampleFloat32ToInt16 } = await import("./pages/VoiceCallPage");
+    const samples48k = new Float32Array(4800).fill(0.5);
+    const pcm8k = downsampleFloat32ToInt16(samples48k, 48000, 8000);
+    expect(pcm8k.length).toBe(800);
+    expect(pcm8k[0]).toBeGreaterThan(16000);
+
+    render(
+      <MemoryRouter initialEntries={["/call"]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole("heading", { name: /Live Voice Call/i }),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Live Voice Call" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Start Voice Call/i })).toBeTruthy();
+  });
 });
