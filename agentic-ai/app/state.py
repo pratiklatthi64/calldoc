@@ -21,6 +21,7 @@ class ReceptionState(TypedDict, total=False):
     reason_summary: str | None
 
     clarification_count: int
+    history: list[dict[str, str]]
     safety_block: str | None  # "emergency" | "clinical" | "injection" | None
     confirmed: bool | None
     escalated: bool
@@ -39,3 +40,5 @@ class TurnResponse(BaseModel):
     pending_confirmation: bool = False
     escalated: bool = False
     intent: str | None = None
+    booking_receipt: dict[str, Any] | None = None
+    end_call: bool = False

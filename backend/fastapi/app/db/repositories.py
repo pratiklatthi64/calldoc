@@ -53,6 +53,20 @@ class ClinicRepository:
         )
         return list(response.data or [])
 
+    def list_knowledge_chunks(
+        self, clinic_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Return knowledge chunks scoped to a clinic without returning vector embeddings."""
+        response = (
+            self._client.table("clinic_knowledge_chunks")
+            .select("id, clinic_id, title, content, created_at")
+            .eq("clinic_id", clinic_id)
+            .order("created_at", desc=False)
+            .limit(limit)
+            .execute()
+        )
+        return list(response.data or [])
+
     def create_clinic(
         self, name: str, phone_number: str, timezone: str = "Asia/Kolkata"
     ) -> dict[str, Any]:
@@ -198,7 +212,24 @@ class AppointmentRepository:
         )
         rows = list(existing.data or [])
         if rows:
-            return rows[0]
+            current = rows[0]
+            patch: dict[str, Any] = {}
+            if full_name and current.get("full_name") != full_name:
+                patch["full_name"] = full_name
+            if email and current.get("email") != email:
+                patch["email"] = email
+            if patch:
+                updated = (
+                    self._client.table("patients")
+                    .update(patch)
+                    .eq("id", str(current["id"]))
+                    .execute()
+                )
+                updated_rows = list(updated.data or [])
+                if updated_rows:
+                    return updated_rows[0]
+                return {**current, **patch}
+            return current
 
         inserted = (
             self._client.table("patients")

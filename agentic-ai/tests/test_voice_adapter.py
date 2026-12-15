@@ -93,3 +93,43 @@ def test_sarvam_adapter_synthesize_requests_8khz_telephony_audio() -> None:
     assert captured_kwargs[0]["model"] == "bulbul:v4-flash"
     assert captured_kwargs[0]["speech_sample_rate"] == 8000
     assert captured_kwargs[0]["language_code"] == "en-IN"
+
+
+def test_sarvam_adapter_warm_persona_pace_and_auto_language_fallback() -> None:
+    import base64
+    from types import SimpleNamespace
+
+    tts_calls: list[dict] = []
+
+    class _FakeSTT:
+        def transcribe(self, **kwargs):
+            return SimpleNamespace(transcript="Namaste", language_code=None)
+
+    class _FakeTTS:
+        def convert(self, **kwargs):
+            tts_calls.append(kwargs)
+            return SimpleNamespace(
+                audios=[base64.b64encode(b"RIFF\x00\x00\x00\x00WAVE").decode("ascii")]
+            )
+
+    fake_client = SimpleNamespace(speech_to_text=_FakeSTT(), text_to_speech=_FakeTTS())
+    adapter = SarvamVoiceAdapter(api_key="test-key", client=fake_client)
+
+    stt = adapter.transcribe(b"audio", language_code="unknown")
+    assert stt.language_code == "en-IN"
+
+    adapter.synthesize("Hello there", language_code="en-IN")
+    adapter.synthesize("नमस्ते", language_code="hi-IN")
+    adapter.synthesize("नमस्कार", language_code="mr-IN")
+    adapter.synthesize("ನಮಸ್ಕಾರ", language_code="kn-IN")
+    assert tts_calls[0]["speaker"] == "aparna_en_companion"
+    assert tts_calls[0]["pace"] == 1.1
+    assert tts_calls[1]["speaker"] == "aparna_hi_customer"
+    assert tts_calls[2]["speaker"] == "ishita_mr_conversational"
+    assert tts_calls[3]["speaker"] == "chaitra_kn_conversation"
+
+    coord = VoiceSessionCoordinator(voice_adapter=MockVoiceAdapter())
+    silence_out = coord.handle_audio_turn(
+        session_id="auto-silence-1", audio_bytes=b"__SILENCE__", language_code="unknown"
+    )
+    assert silence_out.audio_bytes.startswith(b"MOCK_TTS[en-IN]:")

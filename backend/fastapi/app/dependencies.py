@@ -85,4 +85,5 @@ def get_notification_service(
     return NotificationService(
         repo=NotificationRepository(client),
         email_sender=ResendEmailSender(settings),
+        default_recipient_email=settings.clinic_notification_email,
     )

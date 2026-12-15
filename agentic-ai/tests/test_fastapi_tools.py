@@ -10,6 +10,7 @@ from app.tools.mock_tools import (
     AvailabilityInput,
     BookAppointmentInput,
     CancelAppointmentInput,
+    ClinicInfoInput,
 )
 
 _CLINIC_ID = "11111111-1111-4111-8111-111111111111"
@@ -151,3 +152,54 @@ def test_fastapi_tools_surfaces_409_conflict_and_timeout_honestly() -> None:
     t_res = timeout_backend.check_availability(AvailabilityInput(date="2026-12-10"))
     assert t_res["ok"] is False
     assert "timed out" in t_res["message"].lower()
+
+
+def test_fastapi_tools_searches_live_knowledge_chunks_and_clinic_context() -> None:
+    def kb_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/knowledge/chunks":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "66666666-6666-4666-8666-000000000001",
+                        "clinicId": _CLINIC_ID,
+                        "title": "Clinic Hours",
+                        "content": "Open Monday to Saturday 9 AM to 6 PM.",
+                        "createdAt": "2026-12-08T00:00:00Z",
+                    }
+                ],
+            )
+        if request.url.path == "/api/v1/clinic-context":
+            return httpx.Response(
+                200,
+                json={
+                    "clinicId": _CLINIC_ID,
+                    "clinicName": "CallDoc Demo Clinic",
+                    "clinicPhone": "+918041239000",
+                    "timezone": "Asia/Kolkata",
+                    "doctorId": _DOCTOR_ID,
+                    "doctorName": "Dr. Meera Nair",
+                    "specialty": "General Medicine",
+                    "slotMinutes": 15,
+                },
+            )
+        return httpx.Response(404)
+
+    backend = FastApiClinicBackend(
+        base_url="http://test-api",
+        clinic_id=_CLINIC_ID,
+        doctor_id=_DOCTOR_ID,
+        agent_token="agent-secret-token",
+        transport=httpx.MockTransport(kb_handler),
+    )
+    hours_res = backend.search_clinic_info(
+        ClinicInfoInput(query="What are your clinic hours?")
+    )
+    assert hours_res["ok"] is True
+    assert "9 AM to 6 PM" in hours_res["answer"]
+
+    doc_res = backend.search_clinic_info(
+        ClinicInfoInput(query="Who is the doctor at CallDoc?")
+    )
+    assert doc_res["ok"] is True
+    assert "Dr. Meera Nair" in doc_res["answer"]

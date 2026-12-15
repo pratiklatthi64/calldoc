@@ -211,3 +211,363 @@ def test_http_exotel_voice_handler_and_create_app_wiring(
         monkeypatch.delenv("VOICE_BRIDGE_URL", raising=False)
         get_settings.cache_clear()
         set_exotel_voice_handler(prev if prev else FallbackExotelVoiceHandler())
+
+
+def test_exotel_websocket_emits_transcripts_for_browser_session() -> None:
+    def _mock_transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/voice/greeting":
+            return httpx.Response(
+                200,
+                json={
+                    "pcm_b64": base64.b64encode(b"\x01" * 320).decode("ascii"),
+                    "reply_text": "Hello from CallDoc",
+                },
+            )
+        if request.url.path == "/voice/turn":
+            return httpx.Response(
+                200,
+                json={
+                    "pcm_b64": base64.b64encode(b"\x02" * 320).decode("ascii"),
+                    "transcript": "Book tomorrow at 11 AM",
+                    "reply_text": "On Friday, 11 December at 11:00 AM works.",
+                    "pending_confirmation": True,
+                    "escalated": False,
+                },
+            )
+        return httpx.Response(404)
+
+    import httpx
+
+    prev = get_exotel_voice_handler()
+    set_exotel_voice_handler(
+        HttpExotelVoiceHandler(
+            "http://bridge.local",
+            client=httpx.Client(transport=httpx.MockTransport(_mock_transport)),
+        )
+    )
+    try:
+        client = TestClient(app)
+        with client.websocket_connect("/ws/exotel") as ws:
+            ws.send_text(json.dumps({"event": "connected"}))
+            ws.send_text(
+                json.dumps(
+                    {
+                        "event": "start",
+                        "stream_sid": "web-stream-tx",
+                        "start": {"call_sid": "web-call-tx", "emit_transcripts": True},
+                    }
+                )
+            )
+            m1 = json.loads(ws.receive_text())
+            m2 = json.loads(ws.receive_text())
+            events_start = [m1, m2]
+            tx_start = [e for e in events_start if e["event"] == "transcript"]
+            assert len(tx_start) == 1
+            assert tx_start[0]["text"] == "Hello from CallDoc"
+
+            ws.send_text(
+                json.dumps(
+                    {
+                        "event": "media",
+                        "media": {"payload": base64.b64encode(b"\x05" * 1600).decode("ascii")},
+                    }
+                )
+            )
+            ws.send_text(json.dumps({"event": "mark"}))
+            turn_msgs = [json.loads(ws.receive_text()) for _ in range(3)]
+            tx_turn = [e for e in turn_msgs if e["event"] == "transcript"]
+            assert [e["role"] for e in tx_turn] == ["user", "assistant"]
+            assert tx_turn[0]["text"] == "Book tomorrow at 11 AM"
+            assert tx_turn[1]["pending_confirmation"] is True
+            ws.send_text(json.dumps({"event": "stop"}))
+    finally:
+        set_exotel_voice_handler(prev if prev else FallbackExotelVoiceHandler())
+
+
+def test_exotel_websocket_emits_booking_receipt_and_auto_ends_call() -> None:
+    import httpx
+
+    def _mock_transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/voice/greeting":
+            return httpx.Response(
+                200,
+                json={
+                    "pcm_b64": base64.b64encode(b"\x01" * 320).decode("ascii"),
+                    "reply_text": "Namaste! How can I help?",
+                },
+            )
+        if request.url.path == "/voice/turn":
+            return httpx.Response(
+                200,
+                json={
+                    "pcm_b64": base64.b64encode(b"\x02" * 320).decode("ascii"),
+                    "transcript": "Yes, book it and goodbye",
+                    "reply_text": "Booked! Goodbye!",
+                    "language": "mr-IN",
+                    "booking_receipt": {
+                        "appointment_id": "apt-receipt-99",
+                        "patient_name": "Aarav Kulkarni",
+                        "date": "2026-12-10",
+                        "slot_time": "10:00 AM",
+                        "status": "confirmed",
+                    },
+                    "end_call": True,
+                },
+            )
+        return httpx.Response(404)
+
+    prev = get_exotel_voice_handler()
+    set_exotel_voice_handler(
+        HttpExotelVoiceHandler(
+            "http://bridge.local",
+            client=httpx.Client(transport=httpx.MockTransport(_mock_transport)),
+        )
+    )
+    try:
+        client = TestClient(app)
+        with client.websocket_connect("/ws/exotel") as ws:
+            ws.send_text(json.dumps({"event": "connected"}))
+            ws.send_text(
+                json.dumps(
+                    {
+                        "event": "start",
+                        "stream_sid": "web-stream-end",
+                        "start": {"call_sid": "web-call-end", "emit_transcripts": True},
+                    }
+                )
+            )
+            _ = [json.loads(ws.receive_text()) for _ in range(2)]
+
+            ws.send_text(
+                json.dumps(
+                    {
+                        "event": "media",
+                        "media": {"payload": base64.b64encode(b"\x05" * 1600).decode("ascii")},
+                    }
+                )
+            )
+            ws.send_text(json.dumps({"event": "mark"}))
+            events = [json.loads(ws.receive_text()) for _ in range(5)]
+            event_types = [e["event"] for e in events]
+            assert "booking_receipt" in event_types
+            assert "call_ended" in event_types
+            receipt_evt = next(e for e in events if e["event"] == "booking_receipt")
+            assert receipt_evt["receipt"]["appointment_id"] == "apt-receipt-99"
+    finally:
+        set_exotel_voice_handler(prev if prev else FallbackExotelVoiceHandler())
+
+
+def test_detector_does_not_interrupt_on_short_breath_pause_mid_email() -> None:
+    detector = UtteranceEndpointDetector()
+    silent_chunk = b"\x00" * 3200   # 200 ms
+    speech_chunk = b"\x05\x05" * 1600  # 200 ms
+
+    # User starts saying email -> 600 ms breath pause -> finishes email -> 800 ms pause
+    assert detector.feed(speech_chunk) is None
+    assert detector.feed(speech_chunk) is None
+    for _ in range(3):  # 600 ms pause must NOT prematurely interrupt!
+        assert detector.feed(silent_chunk) is None
+    assert detector.feed(speech_chunk) is None
+    assert detector.feed(speech_chunk) is None
+
+    flushed = None
+    for _ in range(4):  # 800 ms true end-of-turn pause flushes complete sentence
+        res = detector.feed(silent_chunk)
+        if res is not None:
+            flushed = res
+            break
+    assert flushed is not None
+    assert len(flushed) >= len(speech_chunk) * 4 + len(silent_chunk) * 7
+
+
+def test_browser_session_waits_for_long_pause_between_sentences() -> None:
+    """Browser sessions (silence_flush_ms=2200) must keep 1.6s mid-reply pauses in one single utterance."""
+    received: list[tuple[str, bytes]] = []
+
+    class _RecordingHandler:
+        def get_greeting_details(self, language_code: str = "en-IN"):
+            return {"pcm_bytes": b"", "reply_text": "Hello"}
+
+        def handle_utterance_details(self, session_id: str, pcm_bytes: bytes, language_code: str = "unknown"):
+            received.append((session_id, pcm_bytes))
+            return {"pcm_bytes": b"\x01" * 320, "transcript": "full", "reply_text": "Got all details."}
+
+    prev = get_exotel_voice_handler()
+    set_exotel_voice_handler(_RecordingHandler())  # type: ignore[arg-type]
+    try:
+        client = TestClient(app)
+        silent_b64 = base64.b64encode(b"\x00" * 3200).decode("ascii")  # 200 ms
+        speech_b64 = base64.b64encode(b"\x05\x05" * 1600).decode("ascii")  # 200 ms
+
+        with client.websocket_connect("/ws/exotel") as ws:
+            ws.send_text(json.dumps({"event": "connected"}))
+            ws.send_text(
+                json.dumps(
+                    {
+                        "event": "start",
+                        "stream_sid": "web-stream-long",
+                        "start": {
+                            "call_sid": "web-call-long",
+                            "emit_transcripts": True,
+                            "silence_flush_ms": 2200,
+                        },
+                    }
+                )
+            )
+            _ = json.loads(ws.receive_text())  # greeting transcript
+
+            # Sentence 1 -> 1.6s pause (8 * 200ms) -> Sentence 2
+            for _ in range(2):
+                ws.send_text(json.dumps({"event": "media", "media": {"payload": speech_b64}}))
+            for _ in range(8):
+                ws.send_text(json.dumps({"event": "media", "media": {"payload": silent_b64}}))
+            for _ in range(2):
+                ws.send_text(json.dumps({"event": "media", "media": {"payload": speech_b64}}))
+
+            # Must NOT have fired a split turn before 2.2s end-of-turn silence!
+            assert received == []
+
+            # Now true 2.2s end pause (11 * 200ms = 2200ms) flushes as ONE combined turn
+            for _ in range(11):
+                ws.send_text(json.dumps({"event": "media", "media": {"payload": silent_b64}}))
+
+            _ = [json.loads(ws.receive_text()) for _ in range(3)]  # 2 transcripts + 1 media
+            ws.send_text(json.dumps({"event": "stop"}))
+
+        assert len(received) == 1
+        assert len(received[0][1]) >= 3200 * 23
+    finally:
+        set_exotel_voice_handler(prev if prev else FallbackExotelVoiceHandler())
+
+
+def _synth_pcm16_sine(freq_hz: float, amplitude: int, num_samples: int, sample_rate: int = 8000) -> bytes:
+    import math
+    import struct
+
+    return struct.pack(
+        f"<{num_samples}h",
+        *[
+            max(-32768, min(32767, int(amplitude * math.sin(2.0 * math.pi * freq_hz * i / sample_rate))))
+            for i in range(num_samples)
+        ],
+    )
+
+
+def test_noise_suppressor_rejects_low_freq_hum_and_high_freq_hiss_while_keeping_speech() -> None:
+    from app.services.exotel_voice import SpeechBandNoiseSuppressor, pcm16_rms
+
+    suppressor = SpeechBandNoiseSuppressor()
+    # 60 Hz fan/AC hum at noticeable volume
+    hum_chunk = _synth_pcm16_sine(60.0, amplitude=1800, num_samples=1600)
+    # High-frequency mic hiss (3800 Hz near Nyquist)
+    hiss_chunk = _synth_pcm16_sine(3800.0, amplitude=1600, num_samples=1600)
+    # Human speech fundamental/formant band (550 Hz)
+    speech_chunk = _synth_pcm16_sine(550.0, amplitude=2500, num_samples=1600)
+
+    cleaned_hum, hum_is_speech = suppressor.process_chunk(hum_chunk)
+    cleaned_hiss, hiss_is_speech = suppressor.process_chunk(hiss_chunk)
+    cleaned_speech, speech_is_speech = suppressor.process_chunk(speech_chunk)
+
+    assert hum_is_speech is False
+    assert hiss_is_speech is False
+    assert speech_is_speech is True
+    assert pcm16_rms(cleaned_hum) < pcm16_rms(hum_chunk) * 0.25
+    assert pcm16_rms(cleaned_hiss) < pcm16_rms(hiss_chunk) * 0.35
+    assert pcm16_rms(cleaned_speech) >= pcm16_rms(speech_chunk) * 0.55
+
+
+def test_detector_ignores_loud_fan_hum_and_flushes_real_speech_only() -> None:
+    detector = UtteranceEndpointDetector(min_speech_bytes=3200, silence_flush_bytes=6400)
+    hum_chunk = _synth_pcm16_sine(60.0, amplitude=1800, num_samples=1600)  # 200 ms
+    speech_chunk = _synth_pcm16_sine(600.0, amplitude=2600, num_samples=1600)  # 200 ms
+
+    # 1.2s of steady 60 Hz hum must NEVER start an utterance
+    for _ in range(6):
+        assert detector.feed(hum_chunk) is None
+
+    # Real speech followed by trailing fan noise (not silence!) should still flush cleanly!
+    for _ in range(3):
+        assert detector.feed(speech_chunk) is None
+
+    flushed = None
+    for _ in range(4):
+        res = detector.feed(hum_chunk)
+        if res is not None:
+            flushed = res
+            break
+
+    assert flushed is not None
+    assert len(flushed) >= len(speech_chunk) * 3
+
+
+def test_exotel_websocket_emits_thinking_status_before_reply() -> None:
+    import httpx
+
+    def _mock_transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/voice/greeting":
+            return httpx.Response(
+                200,
+                json={
+                    "pcm_b64": base64.b64encode(b"\x01" * 320).decode("ascii"),
+                    "reply_text": "Hello from CallDoc",
+                },
+            )
+        if request.url.path == "/voice/turn":
+            return httpx.Response(
+                200,
+                json={
+                    "pcm_b64": base64.b64encode(b"\x02" * 320).decode("ascii"),
+                    "transcript": "I need an appointment",
+                    "reply_text": "Sure, which day works for you?",
+                },
+            )
+        return httpx.Response(404)
+
+    prev = get_exotel_voice_handler()
+    set_exotel_voice_handler(
+        HttpExotelVoiceHandler(
+            "http://bridge.local",
+            client=httpx.Client(transport=httpx.MockTransport(_mock_transport)),
+        )
+    )
+    try:
+        client = TestClient(app)
+        with client.websocket_connect("/ws/exotel") as ws:
+            ws.send_text(json.dumps({"event": "connected"}))
+            ws.send_text(
+                json.dumps(
+                    {
+                        "event": "start",
+                        "stream_sid": "web-stream-status",
+                        "start": {
+                            "call_sid": "web-call-status",
+                            "emit_transcripts": True,
+                            "emit_status": True,
+                        },
+                    }
+                )
+            )
+            # Greeting: transcript + media + listening status
+            _ = [json.loads(ws.receive_text()) for _ in range(3)]
+
+            ws.send_text(
+                json.dumps(
+                    {
+                        "event": "media",
+                        "media": {"payload": base64.b64encode(b"\x05" * 1600).decode("ascii")},
+                    }
+                )
+            )
+            ws.send_text(json.dumps({"event": "mark"}))
+
+            turn_events = [json.loads(ws.receive_text()) for _ in range(5)]
+            assert turn_events[0]["event"] == "status"
+            assert turn_events[0]["status"] == "thinking"
+            assert any(e["event"] == "transcript" and e["role"] == "assistant" for e in turn_events)
+            assert turn_events[-1]["event"] == "status"
+            assert turn_events[-1]["status"] == "speaking"
+            assert isinstance(turn_events[-1].get("latency_ms"), (int, float))
+
+            ws.send_text(json.dumps({"event": "stop"}))
+    finally:
+        set_exotel_voice_handler(prev if prev else FallbackExotelVoiceHandler())

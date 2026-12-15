@@ -147,6 +147,11 @@ export function DashboardPage() {
   const activeTimezone =
     dataMode === "live" && clinic ? clinic.timezone : DEMO_CLINIC.timezone;
 
+  const kpiSource = dataMode === "live" ? liveAppointments : DEMO_APPOINTMENTS;
+  const confirmedCount = kpiSource.filter((a) => a.status === "confirmed").length;
+  const requestedCount = kpiSource.filter((a) => a.status === "requested").length;
+  const voiceCount = kpiSource.filter((a) => a.bookingSource === "voice").length;
+
   return (
     <section className="dashboard-container">
       <div className="workspace-header">
@@ -166,6 +171,25 @@ export function DashboardPage() {
             <option value="live">Live FastAPI (UI-03)</option>
             <option value="demo">Demo Preview (Synthetic)</option>
           </select>
+        </div>
+      </div>
+
+      <div className="kpi-strip" aria-label="Appointment summary metrics">
+        <div className="kpi-card">
+          <span className="kpi-label">Total Appointments</span>
+          <span className="kpi-value tabular">{kpiSource.length}</span>
+        </div>
+        <div className="kpi-card is-confirmed">
+          <span className="kpi-label">Confirmed</span>
+          <span className="kpi-value tabular">{confirmedCount}</span>
+        </div>
+        <div className="kpi-card is-requested">
+          <span className="kpi-label">Requested</span>
+          <span className="kpi-value tabular">{requestedCount}</span>
+        </div>
+        <div className="kpi-card is-voice">
+          <span className="kpi-label">Voice AI Booked</span>
+          <span className="kpi-value tabular">{voiceCount}</span>
         </div>
       </div>
 

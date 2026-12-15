@@ -33,6 +33,14 @@ class PatientOut(BaseModel):
     createdAt: datetime
 
 
+class KnowledgeChunkOut(BaseModel):
+    id: UUID
+    clinicId: UUID
+    title: str
+    content: str
+    createdAt: datetime
+
+
 @router.get("/clinic-context", response_model=ClinicContextOut)
 def get_clinic_context(
     repo: ClinicRepository = Depends(get_clinic_repository),
@@ -73,6 +81,25 @@ def list_patients(
             fullName=str(r["full_name"]),
             phone=str(r["phone"]),
             email=r.get("email"),
+            createdAt=r["created_at"],
+        )
+        for r in rows
+    ]
+
+
+@router.get("/knowledge/chunks", response_model=list[KnowledgeChunkOut])
+def list_knowledge_chunks(
+    auth: AuthContext = Depends(require_clinic_auth),
+    repo: ClinicRepository = Depends(get_clinic_repository),
+) -> list[KnowledgeChunkOut]:
+    """Return clinic knowledge chunks scoped to the authenticated clinic."""
+    rows = repo.list_knowledge_chunks(clinic_id=auth.clinic_id)
+    return [
+        KnowledgeChunkOut(
+            id=UUID(str(r["id"])),
+            clinicId=UUID(str(r["clinic_id"])),
+            title=str(r["title"]),
+            content=str(r["content"]),
             createdAt=r["created_at"],
         )
         for r in rows

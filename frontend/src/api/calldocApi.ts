@@ -157,3 +157,23 @@ export async function updateAppointmentStatus(
   });
   return parseResponse<ApiAppointment>(res);
 }
+
+export interface ChatTurnResponse {
+  sessionId: string;
+  replyText: string;
+  pendingConfirmation: boolean;
+  escalated: boolean;
+  intent: string | null;
+}
+
+export async function sendChatTurn(
+  sessionId: string,
+  message: string,
+): Promise<ChatTurnResponse> {
+  const res = await fetch(`${env.apiBaseUrl}/api/v1/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId, message }),
+  });
+  return parseResponse<ChatTurnResponse>(res);
+}

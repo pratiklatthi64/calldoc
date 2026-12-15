@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 
-from app.rag.retriever import ClinicKnowledgeRetriever
+from app.llm.adapter import OpenAICompatibleLLMExtractor
+from app.rag.retriever import ClinicKnowledgeRetriever, KnowledgeChunk, default_clinic_chunks
 from app.tools.mock_tools import (
     AvailabilityInput,
     BookAppointmentInput,
@@ -38,6 +40,14 @@ def _utc_iso_to_local_label(iso_str: str) -> str:
     return dt.strftime("%I:%M %p")
 
 
+def _normalize_service_url(raw_url: str) -> str:
+    cleaned = raw_url.strip().rstrip("/")
+    if not cleaned or "://" in cleaned:
+        return cleaned
+    scheme = "http" if (":" in cleaned or "." not in cleaned) else "https"
+    return f"{scheme}://{cleaned}"
+
+
 class FastApiClinicBackend:
     """Calls secured FastAPI endpoints instead of accessing Supabase directly."""
 
@@ -52,12 +62,15 @@ class FastApiClinicBackend:
         transport: httpx.BaseTransport | None = None,
         retriever: ClinicKnowledgeRetriever | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = _normalize_service_url(base_url)
         self.clinic_id = clinic_id
         self.doctor_id = doctor_id
         self.agent_token = agent_token
         self.timeout_sec = timeout_sec
-        self.retriever = retriever or ClinicKnowledgeRetriever()
+        self.retriever = retriever
+        self._llm_responder = OpenAICompatibleLLMExtractor()
+        self._chunks_cache: list[KnowledgeChunk] | None = None
+        self._chunks_cache_at: float = 0.0
         self._client = httpx.Client(
             base_url=self.base_url,
             timeout=timeout_sec,
@@ -117,12 +130,15 @@ class FastApiClinicBackend:
             }
 
         idem_key = idempotency_key or f"agent-book-{uuid.uuid4()}"
+        patient_obj: dict[str, str] = {
+            "fullName": data.patient_name,
+            "phone": data.patient_phone,
+        }
+        if data.patient_email:
+            patient_obj["email"] = data.patient_email
         payload = {
             "doctorId": self.doctor_id,
-            "patient": {
-                "fullName": data.patient_name,
-                "phone": data.patient_phone,
-            },
+            "patient": patient_obj,
             "startsAt": starts_iso,
             "endsAt": ends_iso,
             "bookingSource": "voice",
@@ -238,8 +254,88 @@ class FastApiClinicBackend:
             "new_slot_time": data.new_slot_time,
         }
 
+    def _load_live_chunks(self) -> list[KnowledgeChunk]:
+        """Load active clinic knowledge chunks and clinic profile facts from FastAPI."""
+        now = time.monotonic()
+        if self._chunks_cache is not None and (now - self._chunks_cache_at) < 60.0:
+            return self._chunks_cache
+        chunks: list[KnowledgeChunk] = []
+        try:
+            kb_resp = self._client.get(
+                "/api/v1/knowledge/chunks",
+                headers=self._auth_headers(),
+            )
+            if kb_resp.status_code == 200:
+                for row in kb_resp.json():
+                    chunks.append(
+                        KnowledgeChunk(
+                            id=str(row["id"]),
+                            clinic_id=str(row.get("clinicId") or self.clinic_id),
+                            title=str(row["title"]),
+                            content=str(row["content"]),
+                            is_active=True,
+                        )
+                    )
+        except httpx.HTTPError:
+            pass
+
+        try:
+            ctx_resp = self._client.get("/api/v1/clinic-context")
+            if ctx_resp.status_code == 200:
+                ctx = ctx_resp.json()
+                chunks.append(
+                    KnowledgeChunk(
+                        id="live-clinic-context",
+                        clinic_id=self.clinic_id,
+                        title="Clinic & Doctor Overview",
+                        content=(
+                            f"{ctx.get('clinicName', 'CallDoc Demo Clinic')} features "
+                            f"{ctx.get('doctorName', 'Dr. Meera Nair')} "
+                            f"({ctx.get('specialty', 'General Medicine')}) with "
+                            f"{ctx.get('slotMinutes', 15)}-minute consultation slots in "
+                            f"{ctx.get('timezone', 'Asia/Kolkata')}. "
+                            f"Clinic phone: {ctx.get('clinicPhone', '+918041239000')}. "
+                            "Patients can check availability, book, reschedule, or cancel appointments."
+                        ),
+                        is_active=True,
+                    )
+                )
+        except httpx.HTTPError:
+            pass
+
+        if not chunks:
+            for default_chunk in default_clinic_chunks():
+                chunks.append(
+                    default_chunk.model_copy(update={"clinic_id": self.clinic_id})
+                )
+        self._chunks_cache = chunks
+        self._chunks_cache_at = now
+        return chunks
+
     def search_clinic_info(self, data: ClinicInfoInput) -> dict[str, Any]:
-        res = self.retriever.search(query=data.query, clinic_id=self.clinic_id)
+        active_retriever = self.retriever or ClinicKnowledgeRetriever(
+            chunks=self._load_live_chunks()
+        )
+        res = active_retriever.search(
+            query=data.query, clinic_id=self.clinic_id, top_k=4
+        )
+        # Provide authorized clinic facts to LLM for natural conversational Q&A when configured
+        live_facts = [
+            {"title": c.title, "content": c.content}
+            for c in active_retriever._chunks
+            if c.is_active and c.clinic_id == self.clinic_id and c.patient_id is None
+        ]
+        llm_answer = self._llm_responder.answer_grounded(
+            data.query, live_facts, language=data.language
+        )
+        if llm_answer:
+            return {
+                "ok": True,
+                "answer": llm_answer,
+                "sources": res.sources or [f["title"] for f in live_facts[:3]],
+                "message": None,
+            }
+
         return {
             "ok": res.grounded,
             "answer": res.answer,

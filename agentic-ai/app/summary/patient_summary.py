@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.observability import traceable_span
+
 _CLINICIAN_DISCLAIMER = (
     "For clinician review only: administrative visit and call summary. "
     "Not a medical diagnosis or treatment recommendation."
@@ -33,6 +35,7 @@ class PatientSummaryResponse(BaseModel):
     has_records: bool = False
 
 
+@traceable_span("calldoc.patient.summary", run_type="chain")
 def summarize_patient_history(
     clinic_id: str,
     patient_id: str,

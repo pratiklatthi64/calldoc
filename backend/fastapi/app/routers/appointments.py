@@ -208,6 +208,8 @@ def create_appointment(
         doctor_name=str(doctor["full_name"]),
         slot_label=local_slot_str,
         idempotency_key=idempotency_key or f"booking-{created['id']}",
+        starts_at_utc=payload.startsAt.astimezone(timezone.utc),
+        ends_at_utc=payload.endsAt.astimezone(timezone.utc),
     )
 
     return _row_to_out(created)
@@ -381,9 +383,13 @@ def update_appointment(
         if doctor and patient:
             if tz is None:
                 tz = resolve_timezone(str(doctor["timezone"]))
-            slot_dt = datetime.fromisoformat(
+            updated_start_utc = datetime.fromisoformat(
                 str(updated["starts_at"]).replace("Z", "+00:00")
-            ).astimezone(tz)
+            )
+            updated_end_utc = datetime.fromisoformat(
+                str(updated["ends_at"]).replace("Z", "+00:00")
+            )
+            slot_dt = updated_start_utc.astimezone(tz)
             event = (
                 "appointment_cancelled"
                 if target_status == "cancelled"
@@ -399,6 +405,8 @@ def update_appointment(
                 doctor_name=str(doctor["full_name"]),
                 slot_label=slot_dt.strftime("%Y-%m-%d %I:%M %p"),
                 idempotency_key=f"{event}-{appointmentId}-{updated['starts_at']}",
+                starts_at_utc=updated_start_utc,
+                ends_at_utc=updated_end_utc,
             )
 
     return _row_to_out(updated)

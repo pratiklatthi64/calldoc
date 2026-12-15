@@ -19,6 +19,15 @@ class _FakeBridge:
         self.turns.append((session_id, pcm_bytes))
         return b"\x03\x04" * 500
 
+    def handle_chat_turn(self, session_id: str, message: str) -> dict:
+        return {
+            "session_id": session_id,
+            "reply_text": f"Echo: {message}",
+            "pending_confirmation": False,
+            "escalated": False,
+            "intent": "clinic_info",
+        }
+
 
 def test_bridge_server_health_greeting_and_turn() -> None:
     fake = _FakeBridge()
@@ -48,6 +57,28 @@ def test_bridge_server_health_greeting_and_turn() -> None:
             assert base64.b64decode(turn.json()["pcm_b64"]) == b"\x03\x04" * 500
 
         assert fake.turns == [("call-bridge-1", b"\x05" * 1600)]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_bridge_server_chat_turn() -> None:
+    fake = _FakeBridge()
+    server = create_bridge_server(host="127.0.0.1", port=0, handler=fake)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        with httpx.Client(trust_env=False, timeout=5.0) as client:
+            chat = client.post(
+                f"{base_url}/chat/turn",
+                json={"session_id": "web-chat-1", "message": "What are clinic hours?"},
+            )
+            assert chat.status_code == 200
+            body = chat.json()
+            assert body["reply_text"] == "Echo: What are clinic hours?"
+            assert body["intent"] == "clinic_info"
     finally:
         server.shutdown()
         server.server_close()
