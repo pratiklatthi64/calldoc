@@ -5,6 +5,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.observability import traceable_span
+
 _STOPWORDS = {"the", "is", "are", "what", "when", "where", "do", "you", "your", "a", "an", "for", "to", "in", "of"}
 
 
@@ -37,6 +39,7 @@ class ClinicKnowledgeRetriever:
     def __init__(self, chunks: list[KnowledgeChunk] | None = None) -> None:
         self._chunks: list[KnowledgeChunk] = chunks if chunks is not None else default_clinic_chunks()
 
+    @traceable_span("calldoc.rag.search", run_type="retriever")
     def search(
         self,
         query: str,

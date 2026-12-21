@@ -5,28 +5,44 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.errors import ApiDomainError
 
+_CPP_MODULE_OVERRIDE: Any = None
+_CACHED_CPP_MODULE: Any = None
 
-def _load_cpp_module():
+_FALLBACK_TIMEZONES: dict[str, tzinfo] = {
+    "UTC": timezone.utc,
+    "ETC/UTC": timezone.utc,
+    "Asia/Kolkata": timezone(timedelta(hours=5, minutes=30)),
+}
+
+
+def set_cpp_module_override(module: Any) -> None:
+    """Override the C++ module for tests on machines without CMake/MSVC."""
+    global _CPP_MODULE_OVERRIDE
+    _CPP_MODULE_OVERRIDE = module
+
+
+def _load_cpp_module() -> Any:
     """Import calldoc_cpp, checking local CMake build directories if needed."""
     try:
         import calldoc_cpp  # type: ignore[import-not-found]
 
         return calldoc_cpp
     except ImportError:
-        repo_root = Path(__file__).resolve().parents[4]
-        cpp_build = repo_root / "backend" / "cpp-engine" / "build"
+        resolved_file = Path(__file__).resolve()
         candidates: list[Path] = []
         env_dir = os.environ.get("CALLDOC_CPP_MODULE_DIR")
         if env_dir:
             candidates.append(Path(env_dir))
-        candidates.extend([cpp_build / "Release", cpp_build / "Debug", cpp_build])
+        if len(resolved_file.parents) > 4:
+            cpp_build = resolved_file.parents[4] / "backend" / "cpp-engine" / "build"
+            candidates.extend([cpp_build / "Release", cpp_build / "Debug", cpp_build])
 
         for candidate in candidates:
             if candidate.is_dir() and str(candidate) not in sys.path:
@@ -43,15 +59,31 @@ def _load_cpp_module():
             ) from exc
 
 
-calldoc_cpp = _load_cpp_module()
+def get_cpp_module() -> Any:
+    """Return the active calldoc_cpp module (lazy-loaded on first use)."""
+    global _CACHED_CPP_MODULE
+    if _CPP_MODULE_OVERRIDE is not None:
+        return _CPP_MODULE_OVERRIDE
+    if _CACHED_CPP_MODULE is None:
+        _CACHED_CPP_MODULE = _load_cpp_module()
+    return _CACHED_CPP_MODULE
 
-_STATUS_STR_TO_CPP = {
-    "requested": calldoc_cpp.AppointmentStatus.Requested,
-    "confirmed": calldoc_cpp.AppointmentStatus.Confirmed,
-    "cancelled": calldoc_cpp.AppointmentStatus.Cancelled,
-    "completed": calldoc_cpp.AppointmentStatus.Completed,
-    "no_show": calldoc_cpp.AppointmentStatus.NoShow,
-}
+
+def resolve_timezone(tz_name: str) -> tzinfo:
+    """Resolve an IANA timezone name, falling back cleanly when tzdata is absent."""
+    upper = tz_name.upper()
+    if upper in ("UTC", "ETC/UTC"):
+        return timezone.utc
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError as exc:
+        if tz_name in _FALLBACK_TIMEZONES:
+            return _FALLBACK_TIMEZONES[tz_name]
+        raise ApiDomainError(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message=f"Unknown clinic timezone: '{tz_name}'",
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -79,16 +111,55 @@ class UtcSlot:
     ends_at: datetime
 
 
-def to_cpp_status(status: str):
+def split_schedule_windows_for_date(
+    target_date: date,
+    schedule_rows: Iterable[dict[str, Any]],
+) -> tuple[list[ScheduleWindow], list[ScheduleWindow]]:
+    """Split DB `doctor_schedules` rows into working and break ScheduleWindows."""
+    weekday_dow = (target_date.weekday() + 1) % 7  # Python Mon=0..Sun=6 -> DB Sun=0..Sat=6
+    working: list[ScheduleWindow] = []
+    breaks: list[ScheduleWindow] = []
+
+    for row in schedule_rows:
+        if int(row["day_of_week"]) != weekday_dow:
+            continue
+        start_t = (
+            row["start_time"]
+            if isinstance(row["start_time"], time)
+            else time.fromisoformat(str(row["start_time"]))
+        )
+        end_t = (
+            row["end_time"]
+            if isinstance(row["end_time"], time)
+            else time.fromisoformat(str(row["end_time"]))
+        )
+        win = ScheduleWindow(start_time=start_t, end_time=end_t)
+        if row.get("is_available", True):
+            working.append(win)
+        else:
+            breaks.append(win)
+
+    return working, breaks
+
+
+def to_cpp_status(status: str) -> Any:
     """Convert a database/API appointment status string to AppointmentStatus."""
+    cpp = get_cpp_module()
+    status_map = {
+        "requested": cpp.AppointmentStatus.Requested,
+        "confirmed": cpp.AppointmentStatus.Confirmed,
+        "cancelled": cpp.AppointmentStatus.Cancelled,
+        "completed": cpp.AppointmentStatus.Completed,
+        "no_show": cpp.AppointmentStatus.NoShow,
+    }
     normalized = status.strip().lower()
-    if normalized not in _STATUS_STR_TO_CPP:
+    if normalized not in status_map:
         raise ApiDomainError(
             status_code=422,
             code="VALIDATION_ERROR",
             message=f"Unsupported appointment status: '{status}'",
         )
-    return _STATUS_STR_TO_CPP[normalized]
+    return status_map[normalized]
 
 
 def to_epoch_sec(dt: datetime) -> int:
@@ -107,26 +178,57 @@ def epoch_sec_to_utc(epoch_sec: int) -> datetime:
     return datetime.fromtimestamp(epoch_sec, tz=timezone.utc)
 
 
+def local_window_to_utc_pair(
+    target_date: date,
+    window: ScheduleWindow,
+    tz_name: str,
+) -> tuple[datetime, datetime]:
+    """Convert a clinic-local ScheduleWindow on target_date into a UTC datetime pair."""
+    tz = resolve_timezone(tz_name)
+    start_dt = datetime.combine(target_date, window.start_time, tzinfo=tz).astimezone(
+        timezone.utc
+    )
+    end_dt = datetime.combine(target_date, window.end_time, tzinfo=tz).astimezone(
+        timezone.utc
+    )
+    return start_dt, end_dt
+
+
 def local_window_to_cpp_range(
     target_date: date,
     window: ScheduleWindow,
     tz_name: str,
-):
+) -> Any:
     """Convert a clinic-local ScheduleWindow on target_date into a UTC TimeRange."""
-    if tz_name.upper() in ("UTC", "ETC/UTC"):
-        tz = timezone.utc
-    else:
-        try:
-            tz = ZoneInfo(tz_name)
-        except ZoneInfoNotFoundError as exc:
-            raise ApiDomainError(
-                status_code=422,
-                code="VALIDATION_ERROR",
-                message=f"Unknown clinic timezone: '{tz_name}'",
-            ) from exc
-    start_dt = datetime.combine(target_date, window.start_time, tzinfo=tz)
-    end_dt = datetime.combine(target_date, window.end_time, tzinfo=tz)
-    return calldoc_cpp.TimeRange(to_epoch_sec(start_dt), to_epoch_sec(end_dt))
+    cpp = get_cpp_module()
+    start_dt, end_dt = local_window_to_utc_pair(target_date, window, tz_name)
+    return cpp.TimeRange(to_epoch_sec(start_dt), to_epoch_sec(end_dt))
+
+
+def rows_to_appointment_records(
+    rows: Iterable[dict[str, Any]],
+) -> list[AppointmentRecord]:
+    """Convert DB appointment dicts to AppointmentRecord projections."""
+    records: list[AppointmentRecord] = []
+    for row in rows:
+        starts = (
+            row["starts_at"]
+            if isinstance(row["starts_at"], datetime)
+            else datetime.fromisoformat(str(row["starts_at"]).replace("Z", "+00:00"))
+        )
+        ends = (
+            row["ends_at"]
+            if isinstance(row["ends_at"], datetime)
+            else datetime.fromisoformat(str(row["ends_at"]).replace("Z", "+00:00"))
+        )
+        records.append(
+            AppointmentRecord(
+                starts_at=starts,
+                ends_at=ends,
+                status=str(row["status"]),
+            )
+        )
+    return records
 
 
 class CppSchedulingEngine:
@@ -134,7 +236,7 @@ class CppSchedulingEngine:
 
     @staticmethod
     def health_status() -> str:
-        return calldoc_cpp.engine_health_status()
+        return get_cpp_module().engine_health_status()
 
     @staticmethod
     def generate_slots(
@@ -148,6 +250,7 @@ class CppSchedulingEngine:
         min_start_at: datetime | None = None,
     ) -> list[UtcSlot]:
         """Convert clinic schedules & appointments to UTC and generate open slots."""
+        cpp = get_cpp_module()
         cpp_working = [
             local_window_to_cpp_range(target_date, w, timezone_name)
             for w in working_windows
@@ -157,7 +260,7 @@ class CppSchedulingEngine:
             for b in break_windows
         ]
         cpp_existing = [
-            calldoc_cpp.ExistingAppointment(
+            cpp.ExistingAppointment(
                 to_epoch_sec(appt.starts_at),
                 to_epoch_sec(appt.ends_at),
                 to_cpp_status(appt.status),
@@ -167,7 +270,7 @@ class CppSchedulingEngine:
         min_epoch = to_epoch_sec(min_start_at) if min_start_at is not None else None
 
         try:
-            raw_slots = calldoc_cpp.generate_available_slots(
+            raw_slots = cpp.generate_available_slots(
                 cpp_working,
                 cpp_breaks,
                 cpp_existing,
@@ -199,12 +302,13 @@ class CppSchedulingEngine:
         break_windows: Iterable[tuple[datetime, datetime]] = (),
     ) -> None:
         """Validate candidate interval against C++ conflict rules, raising ApiDomainError on conflict."""
-        candidate = calldoc_cpp.TimeRange(
+        cpp = get_cpp_module()
+        candidate = cpp.TimeRange(
             to_epoch_sec(starts_at),
             to_epoch_sec(ends_at),
         )
         cpp_existing = [
-            calldoc_cpp.ExistingAppointment(
+            cpp.ExistingAppointment(
                 to_epoch_sec(appt.starts_at),
                 to_epoch_sec(appt.ends_at),
                 to_cpp_status(appt.status),
@@ -212,16 +316,16 @@ class CppSchedulingEngine:
             for appt in existing_appointments
         ]
         cpp_working = [
-            calldoc_cpp.TimeRange(to_epoch_sec(s), to_epoch_sec(e))
+            cpp.TimeRange(to_epoch_sec(s), to_epoch_sec(e))
             for s, e in working_windows
         ]
         cpp_breaks = [
-            calldoc_cpp.TimeRange(to_epoch_sec(s), to_epoch_sec(e))
+            cpp.TimeRange(to_epoch_sec(s), to_epoch_sec(e))
             for s, e in break_windows
         ]
 
         try:
-            result = calldoc_cpp.check_appointment_conflict(
+            result = cpp.check_appointment_conflict(
                 candidate,
                 cpp_existing,
                 cpp_working,
@@ -245,7 +349,8 @@ class CppSchedulingEngine:
     @staticmethod
     def assert_transition_allowed(current_status: str, target_status: str) -> None:
         """Validate lifecycle transition via C++, raising ApiDomainError (409) if disallowed."""
-        result = calldoc_cpp.validate_status_transition(
+        cpp = get_cpp_module()
+        result = cpp.validate_status_transition(
             to_cpp_status(current_status),
             to_cpp_status(target_status),
         )

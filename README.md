@@ -6,10 +6,9 @@ AI-powered clinic reception and coordination platform with agentic AI, voice aut
 
 ## Development Status
 
-**Current Phase:** Project Initialization (Structure & Architecture Documentation)
+**Current phase: working prototype.** The browser demo follows a fictional patient through a voice booking, confirmation, and the matching appointment in the clinic dashboard.
 
-- Repository structure and foundational architecture/contract documents are initialized.
-- Application code, API endpoints, and database schemas are **not yet implemented** and are awaiting team review and approval of the shared contracts in `docs/`.
+The scheduling engine checks appointment slots and conflicts. This is a booking demo, not a production clinic system or evidence of live telephone or email delivery. See the [demo guide](docs/DEMO_GUIDE.md) for the walkthrough.
 
 ---
 
@@ -22,6 +21,7 @@ AI-powered clinic reception and coordination platform with agentic AI, voice aut
 | Core Engine | C++17/20 + CMake |
 | Python–C++ Integration | pybind11 |
 | Agentic AI | LangGraph + LangChain |
+| Tracing and evaluation | LangSmith |
 | Voice AI | Sarvam AI |
 | Database | Supabase PostgreSQL + pgvector |
 | Email | Resend |
@@ -50,7 +50,7 @@ calldoc/
 
 ## Documentation
 
-Before implementing any module, review and approve the relevant contracts in `docs/`:
+Architecture and implementation references:
 
 - [System Architecture](docs/SYSTEM_ARCHITECTURE.md)
 - [API Contracts](docs/API_CONTRACTS.md)

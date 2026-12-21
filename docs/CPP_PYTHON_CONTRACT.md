@@ -1,6 +1,6 @@
 # C++ / Python Integration Contract — CallDoc (`CPP-03`)
 
-> **Status:** Proposed Contract (Drafted by Developer 2 for `CPP-03` — Pending Developer 1 Integration Approval)
+> **Status:** Approved by Developer 1 & Developer 2 (`CPP-03` + `API-04` Contract Active)
 
 ## 1. Purpose
 

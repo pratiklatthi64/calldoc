@@ -14,6 +14,7 @@ class AvailabilityInput(BaseModel):
 class BookAppointmentInput(BaseModel):
     patient_name: str = Field(..., min_length=2)
     patient_phone: str = Field(..., min_length=7)
+    patient_email: str | None = None
     date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     slot_time: str = Field(..., min_length=4)
     reason_summary: str | None = None
@@ -32,6 +33,7 @@ class RescheduleAppointmentInput(BaseModel):
 
 class ClinicInfoInput(BaseModel):
     query: str = Field(..., min_length=2)
+    language: str = "en-IN"
 
 
 class MockClinicBackend:

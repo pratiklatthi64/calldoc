@@ -65,9 +65,14 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def http_exception_handler(
         _: Request, exc: StarletteHTTPException
     ) -> JSONResponse:
-        code = _STATUS_CODE_MAP.get(exc.status_code, "HTTP_ERROR")
-        message = exc.detail if isinstance(exc.detail, str) else "Request failed"
-        details = None if isinstance(exc.detail, str) else exc.detail
+        if isinstance(exc.detail, dict) and "code" in exc.detail and "message" in exc.detail:
+            code = str(exc.detail["code"])
+            message = str(exc.detail["message"])
+            details = exc.detail.get("details")
+        else:
+            code = _STATUS_CODE_MAP.get(exc.status_code, "HTTP_ERROR")
+            message = exc.detail if isinstance(exc.detail, str) else "Request failed"
+            details = None if isinstance(exc.detail, str) else exc.detail
         return JSONResponse(
             status_code=exc.status_code,
             content=error_payload(code=code, message=message, details=details),
